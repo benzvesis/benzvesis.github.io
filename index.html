@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Dama online</title>
+<title>Köşe kapmaca online</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <style>
 *{box-sizing:border-box}
@@ -74,10 +74,14 @@ button.alt{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #8794a8}
 .co.r{top:1px;left:2px}.co.f{bottom:1px;right:3px}
 h1{font-size:24px}
 @media (orientation:portrait){#board{width:min(96vw,600px,58dvh)}}
+.o{background-color:#fff}.b{background-color:#15181d}.p{border-color:#15181d}.b{border-color:#fff}
+.tag i.o{background:#fff}
+.goal{outline:3px dashed #18202b;outline-offset:-5px}
+#goal{font-size:14px;text-align:center}
 </style>
 </head>
 <body>
-<h1>Dama</h1>
+<h1>Köşe kapmaca</h1>
 <div id="lobby" class="row">
   <button id="create">Create game</button>
   <span>or</span>
@@ -86,12 +90,11 @@ h1{font-size:24px}
 </div>
 <div id="share" class="row" hidden>Send this code to your friend: <span id="code"></span><button id="copy">Share code</button></div>
 <div id="status" aria-live="polite">Create a game, or enter your friend’s code.</div>
-<div id="bar" class="row" hidden><span id="tago" class="tag"><i class="o"></i><span id="wo"></span> Orange <b id="no"></b></span><span id="tagb" class="tag"><i class="b"></i><span id="wb"></span> Black <b id="nb"></b></span></div>
+<div id="bar" class="row" hidden><span id="tago" class="tag"><i class="o"></i><span id="wo"></span> White <b id="no"></b></span><span id="tagb" class="tag"><i class="b"></i><span id="wb"></span> Black <b id="nb"></b></span></div>
 <div id="lastline" hidden></div>
+<div id="goal">Fill the dashed corner with all 9 pieces to win.</div>
 <div id="board" hidden></div>
 <div id="actions" class="row" hidden>
-  <button id="end" hidden>End turn</button>
-  <button id="undo" class="alt" hidden>Undo</button>
   <button id="resign" class="alt">Resign</button>
   <button id="again" hidden>Play again</button>
 </div>
@@ -100,65 +103,49 @@ h1{font-size:24px}
   <div id="send"><input id="msg" maxlength="200" placeholder="Message your friend" aria-label="Message" autocomplete="off" enterkeyhint="send"><button id="sendBtn">Send</button></div>
 </div>
 <script>
-const $=id=>document.getElementById(id), PREFIX='tr-dama-v1-';
-const NAME={o:'Orange',b:'Black'}, other=c=>c==='o'?'b':'o';
+const $=id=>document.getElementById(id), PREFIX='tr-kose-v1-';
+const NAME={o:'White',b:'Black'}, other=c=>c==='o'?'b':'o';
 let peer, conn, isHost, me, S, path=[], retry, joined='';
 
-// Board: 64 cells, each null or {c:'o'|'b', k:isKing}. Orange moves down, black moves up.
+// Board: 64 cells. White starts bottom-left, black top-right.
+const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const inHome=(i,c)=>c==='o'?(i>>3)>=5&&i%8<=2:(i>>3)<=2&&i%8>=5;
+const DIRS=[[1,0],[-1,0],[0,1],[0,-1]];
 function newState(){
-  const b=Array(64).fill(null);
-  for(let i=8;i<24;i++) b[i]={c:'o',k:false};
-  for(let i=40;i<56;i++) b[i]={c:'b',k:false};
+  const b=Array.from({length:64},(_,i)=>inHome(i,'o')?{c:'o'}:inHome(i,'b')?{c:'b'}:null);
   return {b,turn:'o',over:'',last:[],host:Math.random()<.5?'o':'b'};
 }
-const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
-const dirs=p=>p.k?[[1,0],[-1,0],[0,1],[0,-1]]:[[p.c==='o'?1:-1,0],[0,1],[0,-1]];
-
-// All capture chains from one square. Captured pieces leave the board at once.
-function captures(b,from,p,prev){
-  const out=[], r=from>>3, c=from%8;
-  for(const [dr,dc] of dirs(p)){
-    if(prev && dr===-prev[0] && dc===-prev[1]) continue; // a king may not turn straight back
-    let y=r+dr, x=c+dc;
-    if(p.k) while(inside(y,x)&&!b[y*8+x]){y+=dr;x+=dc}
-    if(!inside(y,x)||!b[y*8+x]||b[y*8+x].c===p.c) continue;
-    const victim=y*8+x;
-    for(y+=dr,x+=dc; inside(y,x)&&!b[y*8+x]; y+=dr,x+=dc){
-      const to=y*8+x, n=b.slice();
-      n[victim]=null; n[from]=null; n[to]=p;
-      const rest=captures(n,to,p,[dr,dc]);
-      out.push({path:[from,to],taken:[victim]}); // may stop here
-      rest.forEach(m=>out.push({path:[from,...m.path],taken:[victim,...m.taken]}));
-      if(!p.k) break;
-    }
-  }
-  return out;
-}
+// A move is one step to an empty square, or a chain of jumps over any pieces. Nothing is captured.
 function legal(b,color){
-  let caps=[], quiet=[];
-  b.forEach((p,i)=>{
+  const out=[];
+  b.forEach((p,from)=>{
     if(!p||p.c!==color) return;
-    caps.push(...captures(b,i,p));
-    for(const [dr,dc] of dirs(p)){
-      let y=(i>>3)+dr, x=i%8+dc;
-      while(inside(y,x)&&!b[y*8+x]){
-        quiet.push({path:[i,y*8+x],taken:[]});
-        if(!p.k) break;
-        y+=dr;x+=dc;
+    const seen=new Set([from]);
+    for(const [dr,dc] of DIRS){
+      const y=(from>>3)+dr, x=from%8+dc, to=y*8+x;
+      if(inside(y,x)&&!b[to]){ seen.add(to); out.push({path:[from,to],jumps:0}); }
+    }
+    const queue=[[from]];
+    for(const path of queue){
+      const i=path[path.length-1];
+      for(const [dr,dc] of DIRS){
+        const y=(i>>3)+2*dr, x=i%8+2*dc, to=y*8+x, mid=i+dr*8+dc;
+        if(!inside(y,x)||seen.has(to)||b[to]||!b[mid]||mid===from) continue;
+        seen.add(to);
+        const next=[...path,to];
+        queue.push(next); out.push({path:next,jumps:next.length-1});
       }
     }
   });
-  return caps.concat(quiet);
+  return out;
 }
+const arrived=(b,c)=>b.filter((p,i)=>p&&p.c===c&&inHome(i,other(c))).length;
 function apply(m){
-  const b=S.b, from=m.path[0], to=m.path[m.path.length-1], p={...b[from]};
-  b[from]=null; m.taken.forEach(i=>b[i]=null); b[to]=p;
-  if((p.c==='o'&&to>=56)||(p.c==='b'&&to<8)) p.k=true;
-  S.last=[from,to]; S.info={c:S.turn,from,to,taken:m.taken}; S.no=(S.no||0)+1; S.turn=other(S.turn);
-  const left=b.filter(Boolean);
-  if(!legal(b,S.turn).length) S.over=NAME[other(S.turn)]+' wins';
-  else if(left.length===2&&left[0].c!==left[1].c&&left[0].k===left[1].k) S.over='Draw';
-  else if(left.length===2&&left[0].c!==left[1].c) S.over=NAME[left.find(q=>q.k).c]+' wins';
+  const b=S.b, from=m.path[0], to=m.path[m.path.length-1], mover=S.turn;
+  b[to]=b[from]; b[from]=null;
+  S.last=[from,to]; S.info={c:mover,from,to,jumps:m.jumps}; S.no=(S.no||0)+1;
+  S.turn=other(mover);
+  if(arrived(b,mover)===9) S.over=NAME[mover]+' wins';
 }
 // Used for both my moves and my friend's, so illegal moves are rejected.
 function play(movePath,color){
@@ -170,14 +157,9 @@ function play(movePath,color){
 
 function render(){
   const moves=!S.over&&S.turn===me&&conn&&conn.open?legal(S.b,me):[];
-  const match=moves.filter(m=>path.every((s,i)=>m.path[i]===s));
-  const b=S.b.slice();
-  if(path.length>1&&match.length){ // preview a half-finished multi-capture
-    const p=b[path[0]]; b[path[0]]=null;
-    match[0].taken.slice(0,path.length-1).forEach(i=>b[i]=null);
-    b[path[path.length-1]]=p;
-  }
-  const targets=path.length?match.map(m=>m.path[path.length]).filter(t=>t!==undefined):[];
+  const b=S.b;
+  const end=m=>m.path[m.path.length-1];
+  const targets=path.length?moves.filter(m=>m.path[0]===path[0]).map(end):[];
   $('board').innerHTML='';
   for(let v=0;v<64;v++){
     const i=me==='o'?63-v:v, p=b[i], el=document.createElement('button');
@@ -187,9 +169,9 @@ function render(){
     if(!path.length&&moves.some(m=>m.path[0]===i)) el.classList.add('can');
     if(path[path.length-1]===i) el.classList.add('sel');
     if(targets.includes(i)) el.classList.add('to');
-    el.setAttribute('aria-label','abcdefgh'[i%8]+(8-(i>>3))+(p?' '+NAME[p.c]+(p.k?' king':''):''));
-    if(p) el.innerHTML=`<span class="p ${p.c}">${p.k?'♛':''}</span>`;
-    if(!p&&S.info&&S.info.taken.includes(i)) el.insertAdjacentHTML('beforeend','<span class="x">✕</span>');
+    el.setAttribute('aria-label','abcdefgh'[i%8]+(8-(i>>3))+(p?' '+NAME[p.c]+'':''));
+    if(p) el.innerHTML=`<span class="p ${p.c}"></span>`;
+    if(me&&inHome(i,other(me))) el.classList.add('goal');
     if(v%8===0) el.insertAdjacentHTML('beforeend',`<span class="co r">${8-(i>>3)}</span>`);
     if(v>=56) el.insertAdjacentHTML('beforeend',`<span class="co f">${'abcdefgh'[i%8]}</span>`);
     el.onclick=()=>click(i,moves,targets);
@@ -197,9 +179,8 @@ function render(){
   }
   $('again').hidden=!S.over; $('resign').hidden=!!S.over;
   if(!conn||!conn.open) return;
-  $('end').hidden=$('undo').hidden=path.length<2;
   for(const c of ['o','b']){
-    $('n'+c).textContent=S.b.filter(p=>p&&p.c===c).length;
+    $('n'+c).textContent=arrived(S.b,c)+'/9 home';
     $('tag'+c).classList.toggle('on',!S.over&&S.turn===c);
   }
   $('bar').hidden=$('lastline').hidden=false;
@@ -208,21 +189,18 @@ function render(){
   for(const c of ['o','b']) $('w'+c).textContent=who(c)+':';
   const m=S.info;
   $('lastline').textContent=!m?`No moves yet. ${NAME[S.turn]} starts.`:
-    `Move ${S.no}: ${who(m.c)} (${NAME[m.c]}) played ${sq(m.from)} → ${sq(m.to)}`+(m.taken.length?`, captured ${m.taken.length}`:'');
+    `Move ${S.no}: ${who(m.c)} (${NAME[m.c]}) played ${sq(m.from)} → ${sq(m.to)}`+(m.jumps?`, ${m.jumps} jump${m.jumps>1?'s':''}`:'');
   if(S.over){
     const why=S.resigned?(S.resigned===me?' You resigned.':' Your friend resigned.'):'';
     status((S.over==='Draw'?'Game over: draw.':won?'Game over: you won!':'Game over: you lost.')+why,'mine');
-  } else if(mine) status(path.length>1?'Your turn: keep jumping or tap End turn':`YOUR TURN (${NAME[me]})`,'mine');
+  } else if(mine) status(`YOUR TURN (${NAME[me]})`,'mine');
   else status(`Friend’s turn (${NAME[S.turn]}). Please wait…`,'theirs');
 }
 function click(i,moves,targets){
   if(targets.includes(i)){
-    path.push(i);
-    const longer=moves.some(m=>m.path.length>path.length&&path.every((q,j)=>m.path[j]===q));
-    if(!longer) commit();
-  } else if(path.length<2) {
-    path=moves.some(m=>m.path[0]===i)?[i]:[];
-  }
+    const move=moves.find(m=>m.path[0]===path[0]&&m.path[m.path.length-1]===i);
+    path=move.path; commit();
+  } else path=moves.some(m=>m.path[0]===i)?[i]:[];
   render();
 }
 function commit(){
@@ -325,8 +303,6 @@ function sendChat(){
 }
 $('sendBtn').onclick=sendChat;
 $('msg').onkeydown=e=>{ if(e.key==='Enter'&&!e.isComposing) sendChat(); };
-$('end').onclick=()=>{ if(path.length>1) commit(); render(); };
-$('undo').onclick=()=>{ path=[]; render(); };
 $('again').onclick=()=>{
   if(!conn.open) return;
   if(isHost){ S=newState(); me=S.host; path=[]; conn.send({type:'state',S}); render(); }
