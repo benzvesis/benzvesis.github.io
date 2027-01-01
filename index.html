@@ -32,6 +32,18 @@ button.sq{min-height:0;padding:0;font-size:0}
 body{min-height:100dvh;padding:max(12px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left))}
 #board{width:min(96vw,600px,74vh);width:min(96vw,600px,74dvh);border-width:6px;grid-template-rows:repeat(8,1fr)}
 @media (orientation:landscape) and (max-height:500px){body{gap:4px}h1{display:none}#board{width:74dvh}}
+body{background:radial-gradient(circle at 50% 0,#2b554d,#142a27 75%) fixed}
+#lobby{background:#0003;padding:20px;border-radius:14px;max-width:360px}
+button:not(.sq){border-radius:999px;padding:10px 20px}
+button:not(.sq):active{transform:scale(.97)}
+button.alt{background:transparent;color:#f3e6d0;box-shadow:inset 0 0 0 2px #f3e6d066}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.tag{display:flex;align-items:center;gap:8px;padding:6px 14px;border-radius:999px;background:#0003;border:2px solid transparent}
+.tag.on{border-color:#ffe27a}
+.tag i{width:16px;height:16px;border-radius:50%;border:2px solid #fff8}
+#board{border-color:#4a2f1d;box-shadow:0 12px 30px #0007}
+.p{background-image:radial-gradient(circle at 35% 30%,#fff4,#0000 60%)}
+.p::before{content:"";position:absolute;inset:14%;border-radius:50%;border:2px solid #0003}
 </style>
 </head>
 <body>
@@ -44,9 +56,12 @@ body{min-height:100dvh;padding:max(12px,env(safe-area-inset-top)) max(6px,env(sa
 </div>
 <div id="share" class="row" hidden>Send this code to your friend: <span id="code"></span><button id="copy">Share code</button></div>
 <div id="status" aria-live="polite">Create a game, or enter your friend’s code.</div>
+<div id="bar" class="row" hidden><span id="tago" class="tag"><i class="o"></i>Orange <b id="no"></b></span><span id="tagb" class="tag"><i class="b"></i>Black <b id="nb"></b></span></div>
 <div id="board" hidden></div>
 <div id="actions" class="row" hidden>
-  <button id="resign">Resign</button>
+  <button id="end" hidden>End turn</button>
+  <button id="undo" class="alt" hidden>Undo</button>
+  <button id="resign" class="alt">Resign</button>
   <button id="again" hidden>Play again</button>
 </div>
 <script>
@@ -77,8 +92,8 @@ function captures(b,from,p,prev){
       const to=y*8+x, n=b.slice();
       n[victim]=null; n[from]=null; n[to]=p;
       const rest=captures(n,to,p,[dr,dc]);
-      if(rest.length) rest.forEach(m=>out.push({path:[from,...m.path],taken:[victim,...m.taken]}));
-      else out.push({path:[from,to],taken:[victim]});
+      out.push({path:[from,to],taken:[victim]}); // may stop here
+      rest.forEach(m=>out.push({path:[from,...m.path],taken:[victim,...m.taken]}));
       if(!p.k) break;
     }
   }
@@ -98,9 +113,7 @@ function legal(b,color){
       }
     }
   });
-  if(!caps.length) return quiet;
-  const max=Math.max(...caps.map(m=>m.taken.length)); // must take the most pieces
-  return caps.filter(m=>m.taken.length===max);
+  return caps.concat(quiet);
 }
 function apply(m){
   const b=S.b, from=m.path[0], to=m.path[m.path.length-1], p={...b[from]};
@@ -124,12 +137,12 @@ function render(){
   const moves=!S.over&&S.turn===me&&conn&&conn.open?legal(S.b,me):[];
   const match=moves.filter(m=>path.every((s,i)=>m.path[i]===s));
   const b=S.b.slice();
-  if(path.length>1){ // preview a half-finished multi-capture
+  if(path.length>1&&match.length){ // preview a half-finished multi-capture
     const p=b[path[0]]; b[path[0]]=null;
     match[0].taken.slice(0,path.length-1).forEach(i=>b[i]=null);
     b[path[path.length-1]]=p;
   }
-  const targets=path.length?match.map(m=>m.path[path.length]):[];
+  const targets=path.length?match.map(m=>m.path[path.length]).filter(t=>t!==undefined):[];
   $('board').innerHTML='';
   for(let v=0;v<64;v++){
     const i=me==='o'?63-v:v, p=b[i], el=document.createElement('button');
@@ -145,19 +158,28 @@ function render(){
   }
   $('again').hidden=!S.over; $('resign').hidden=!!S.over;
   if(!conn||!conn.open) return;
-  const must=moves.length&&moves[0].taken.length;
+  $('end').hidden=$('undo').hidden=path.length<2;
+  for(const c of ['o','b']){
+    $('n'+c).textContent=S.b.filter(p=>p&&p.c===c).length;
+    $('tag'+c).classList.toggle('on',!S.over&&S.turn===c);
+  }
+  $('bar').hidden=false;
   status(S.over?S.over+(S.over==='Draw'?'':'!'):
-    `You are ${NAME[me]}. `+(S.turn===me?'Your turn'+(must?`: you must capture ${must}.`:'.'):'Waiting for your friend…'));
+    `You are ${NAME[me]}. `+(path.length>1?'Keep jumping or end your turn.':S.turn===me?'Your turn.':'Waiting for your friend…'));
 }
 function click(i,moves,targets){
   if(targets.includes(i)){
     path.push(i);
-    const done=moves.find(m=>m.path.join()===path.join());
-    if(done){ const sent=path; path=[]; play(sent,me); conn.send({type:'move',path:sent}); }
+    const longer=moves.some(m=>m.path.length>path.length&&path.every((q,j)=>m.path[j]===q));
+    if(!longer) commit();
   } else if(path.length<2) {
     path=moves.some(m=>m.path[0]===i)?[i]:[];
   }
   render();
+}
+function commit(){
+  const sent=path; path=[];
+  if(conn&&conn.open&&play(sent,me)) conn.send({type:'move',path:sent});
 }
 const status=t=>$('status').textContent=t;
 
@@ -237,6 +259,8 @@ $('resign').onclick=()=>{
   if(b.textContent==='Resign'){ b.textContent='Tap again to resign'; setTimeout(()=>b.textContent='Resign',3000); return; }
   b.textContent='Resign'; S.over=NAME[other(me)]+' wins'; path=[]; conn.send({type:'resign'}); render();
 };
+$('end').onclick=()=>{ if(path.length>1) commit(); render(); };
+$('undo').onclick=()=>{ path=[]; render(); };
 $('again').onclick=()=>{
   if(!conn.open) return;
   if(isHost){ S=newState(); conn.send({type:'state',S}); render(); }
