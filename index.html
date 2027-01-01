@@ -44,6 +44,19 @@ button.alt{background:transparent;color:#f3e6d0;box-shadow:inset 0 0 0 2px #f3e6
 #board{border-color:#4a2f1d;box-shadow:0 12px 30px #0007}
 .p{background-image:radial-gradient(circle at 35% 30%,#fff4,#0000 60%)}
 .p::before{content:"";position:absolute;inset:14%;border-radius:50%;border:2px solid #0003}
+body{background:#18202b;color:#fff}
+button{background:#ffd166;color:#18202b}
+button.alt{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #8794a8}
+#lobby,.tag{background:#273244}
+.tag.on{border-color:#ffd166;background:#3a4860}
+#board{border-color:#0d1219}
+.sq{background:#eeeed2}.sq.d{background:#6f8f72}
+.o{background-color:#f76707}.b{background-color:#15181d}
+.p{border-color:#fff}
+.can .p{outline-color:#ffd166}
+.sel{box-shadow:inset 0 0 0 4px #ffd166}
+.to::after{background:#1864ab;box-shadow:0 0 0 3px #fff}
+.last{box-shadow:inset 0 0 0 4px #4dabf7}
 </style>
 </head>
 <body>
@@ -74,7 +87,7 @@ function newState(){
   const b=Array(64).fill(null);
   for(let i=8;i<24;i++) b[i]={c:'o',k:false};
   for(let i=40;i<56;i++) b[i]={c:'b',k:false};
-  return {b,turn:'o',over:'',last:[]};
+  return {b,turn:'o',over:'',last:[],host:Math.random()<.5?'o':'b'};
 }
 const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
 const dirs=p=>p.k?[[1,0],[-1,0],[0,1],[0,-1]]:[[p.c==='o'?1:-1,0],[0,1],[0,-1]];
@@ -192,10 +205,10 @@ function wire(c){
     if(isHost){ c.send({type:'state',S}); render(); }
   });
   c.on('data',d=>{
-    if(d.type==='state'&&!isHost){ S=d.S; path=[]; }
+    if(d.type==='state'&&!isHost){ S=d.S; me=other(S.host); path=[]; }
     if(d.type==='move') play(d.path,other(me));
     if(d.type==='resign') S.over=NAME[me]+' wins';
-    if(d.type==='again'&&isHost&&S.over){ S=newState(); c.send({type:'state',S}); }
+    if(d.type==='again'&&isHost&&S.over){ S=newState(); me=S.host; c.send({type:'state',S}); }
     render();
   });
   c.on('close',()=>{
@@ -224,7 +237,7 @@ function fail(e){
 }
 function start(host,code){
   if(typeof Peer==='undefined') return status('The connection library did not load. Check your internet and reload.');
-  isHost=host; me=host?'o':'b'; S=newState(); conn=null;
+  isHost=host; S=newState(); me=S.host; conn=null;
   $('lobby').hidden=true; status('Connecting…');
   peer=host?new Peer(PREFIX+code):new Peer();
   peer.on('error',fail);
@@ -263,7 +276,7 @@ $('end').onclick=()=>{ if(path.length>1) commit(); render(); };
 $('undo').onclick=()=>{ path=[]; render(); };
 $('again').onclick=()=>{
   if(!conn.open) return;
-  if(isHost){ S=newState(); conn.send({type:'state',S}); render(); }
+  if(isHost){ S=newState(); me=S.host; path=[]; conn.send({type:'state',S}); render(); }
   else conn.send({type:'again'});
 };
 </script>
