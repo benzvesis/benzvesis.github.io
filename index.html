@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dama online</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;background:#1d3b36;color:#f3e6d0;font:16px system-ui,sans-serif}
+h1{margin:0;font:700 32px Georgia,serif}
+button,input{font:inherit;padding:10px 16px;border-radius:6px;border:0}
+button{background:#f08327;color:#1c1204;font-weight:600;cursor:pointer}
+input{width:10em;text-transform:uppercase;text-align:center;letter-spacing:.2em}
+.row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;text-align:center}
+[hidden]{display:none!important}
+#code{font:700 28px monospace;letter-spacing:.2em;user-select:all}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(94vw,74vh,600px);aspect-ratio:1;border:10px solid #252a30;border-radius:14px}
+.sq{position:relative;background:#f0dcc0;padding:0;border-radius:0;aspect-ratio:1;min-width:0}
+.sq.d{background:#bd8757}
+.p{position:absolute;inset:12%;border-radius:50%;border:3px solid #fff8;box-shadow:0 4px 6px #0006;display:grid;place-items:center;font-size:min(6vw,34px);color:#fff3c4}
+.o{background:#f08327}.b{background:#2c323a}
+.can .p{outline:3px solid #ffe27a}
+.sel{box-shadow:inset 0 0 0 4px #ffe27a}
+.to::after{content:"";position:absolute;inset:36%;border-radius:50%;background:#1d7a4f}
+.last{box-shadow:inset 0 0 0 3px #3b82c4}
+#status{font-weight:600;min-height:1.4em;text-align:center}
+button,.sq{touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+button{min-height:44px}
+button.sq{min-height:0;padding:0;font-size:0}
+.p{font-size:min(6vw,4vh,34px);line-height:1;pointer-events:none}
+body{min-height:100dvh;padding:max(12px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-right)) max(12px,env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left))}
+#board{width:min(96vw,600px,74vh);width:min(96vw,600px,74dvh);border-width:6px;grid-template-rows:repeat(8,1fr)}
+@media (orientation:landscape) and (max-height:500px){body{gap:4px}h1{display:none}#board{width:74dvh}}
+</style>
+</head>
+<body>
+<h1>Dama</h1>
+<div id="lobby" class="row">
+  <button id="create">Create game</button>
+  <span>or</span>
+  <input id="join" maxlength="6" placeholder="Code" aria-label="Game code">
+  <button id="joinBtn">Join game</button>
+</div>
+<div id="share" class="row" hidden>Send this code to your friend: <span id="code"></span><button id="copy">Share code</button></div>
+<div id="status" aria-live="polite">Create a game, or enter your friend’s code.</div>
+<div id="board" hidden></div>
+<div id="actions" class="row" hidden>
+  <button id="resign">Resign</button>
+  <button id="again" hidden>Play again</button>
+</div>
+<script>
+const $=id=>document.getElementById(id), PREFIX='tr-dama-v1-';
+const NAME={o:'Orange',b:'Black'}, other=c=>c==='o'?'b':'o';
+let peer, conn, isHost, me, S, path=[], retry, joined='';
+
+// Board: 64 cells, each null or {c:'o'|'b', k:isKing}. Orange moves down, black moves up.
+function newState(){
+  const b=Array(64).fill(null);
+  for(let i=8;i<24;i++) b[i]={c:'o',k:false};
+  for(let i=40;i<56;i++) b[i]={c:'b',k:false};
+  return {b,turn:'o',over:'',last:[]};
+}
+const inside=(r,c)=>r>=0&&r<8&&c>=0&&c<8;
+const dirs=p=>p.k?[[1,0],[-1,0],[0,1],[0,-1]]:[[p.c==='o'?1:-1,0],[0,1],[0,-1]];
+
+// All capture chains from one square. Captured pieces leave the board at once.
+function captures(b,from,p,prev){
+  const out=[], r=from>>3, c=from%8;
+  for(const [dr,dc] of dirs(p)){
+    if(prev && dr===-prev[0] && dc===-prev[1]) continue; // a king may not turn straight back
+    let y=r+dr, x=c+dc;
+    if(p.k) while(inside(y,x)&&!b[y*8+x]){y+=dr;x+=dc}
+    if(!inside(y,x)||!b[y*8+x]||b[y*8+x].c===p.c) continue;
+    const victim=y*8+x;
+    for(y+=dr,x+=dc; inside(y,x)&&!b[y*8+x]; y+=dr,x+=dc){
+      const to=y*8+x, n=b.slice();
+      n[victim]=null; n[from]=null; n[to]=p;
+      const rest=captures(n,to,p,[dr,dc]);
+      if(rest.length) rest.forEach(m=>out.push({path:[from,...m.path],taken:[victim,...m.taken]}));
+      else out.push({path:[from,to],taken:[victim]});
+      if(!p.k) break;
+    }
+  }
+  return out;
+}
+function legal(b,color){
+  let caps=[], quiet=[];
+  b.forEach((p,i)=>{
+    if(!p||p.c!==color) return;
+    caps.push(...captures(b,i,p));
+    for(const [dr,dc] of dirs(p)){
+      let y=(i>>3)+dr, x=i%8+dc;
+      while(inside(y,x)&&!b[y*8+x]){
+        quiet.push({path:[i,y*8+x],taken:[]});
+        if(!p.k) break;
+        y+=dr;x+=dc;
+      }
+    }
+  });
+  if(!caps.length) return quiet;
+  const max=Math.max(...caps.map(m=>m.taken.length)); // must take the most pieces
+  return caps.filter(m=>m.taken.length===max);
+}
+function apply(m){
+  const b=S.b, from=m.path[0], to=m.path[m.path.length-1], p={...b[from]};
+  b[from]=null; m.taken.forEach(i=>b[i]=null); b[to]=p;
+  if((p.c==='o'&&to>=56)||(p.c==='b'&&to<8)) p.k=true;
+  S.last=[from,to]; S.turn=other(S.turn);
+  const left=b.filter(Boolean);
+  if(!legal(b,S.turn).length) S.over=NAME[other(S.turn)]+' wins';
+  else if(left.length===2&&left[0].c!==left[1].c&&left[0].k===left[1].k) S.over='Draw';
+  else if(left.length===2&&left[0].c!==left[1].c) S.over=NAME[left.find(q=>q.k).c]+' wins';
+}
+// Used for both my moves and my friend's, so illegal moves are rejected.
+function play(movePath,color){
+  if(S.over||S.turn!==color) return false;
+  const m=legal(S.b,color).find(m=>m.path.join()===movePath.join());
+  if(m) apply(m);
+  return !!m;
+}
+
+function render(){
+  const moves=!S.over&&S.turn===me&&conn&&conn.open?legal(S.b,me):[];
+  const match=moves.filter(m=>path.every((s,i)=>m.path[i]===s));
+  const b=S.b.slice();
+  if(path.length>1){ // preview a half-finished multi-capture
+    const p=b[path[0]]; b[path[0]]=null;
+    match[0].taken.slice(0,path.length-1).forEach(i=>b[i]=null);
+    b[path[path.length-1]]=p;
+  }
+  const targets=path.length?match.map(m=>m.path[path.length]):[];
+  $('board').innerHTML='';
+  for(let v=0;v<64;v++){
+    const i=me==='o'?63-v:v, p=b[i], el=document.createElement('button');
+    el.className='sq'+(((i>>3)+i%8)%2?'':' d');
+    if(S.last.includes(i)) el.classList.add('last');
+    if(!path.length&&moves.some(m=>m.path[0]===i)) el.classList.add('can');
+    if(path[path.length-1]===i) el.classList.add('sel');
+    if(targets.includes(i)) el.classList.add('to');
+    el.setAttribute('aria-label','abcdefgh'[i%8]+(8-(i>>3))+(p?' '+NAME[p.c]+(p.k?' king':''):''));
+    if(p) el.innerHTML=`<span class="p ${p.c}">${p.k?'♛':''}</span>`;
+    el.onclick=()=>click(i,moves,targets);
+    $('board').appendChild(el);
+  }
+  $('again').hidden=!S.over; $('resign').hidden=!!S.over;
+  if(!conn||!conn.open) return;
+  const must=moves.length&&moves[0].taken.length;
+  status(S.over?S.over+(S.over==='Draw'?'':'!'):
+    `You are ${NAME[me]}. `+(S.turn===me?'Your turn'+(must?`: you must capture ${must}.`:'.'):'Waiting for your friend…'));
+}
+function click(i,moves,targets){
+  if(targets.includes(i)){
+    path.push(i);
+    const done=moves.find(m=>m.path.join()===path.join());
+    if(done){ const sent=path; path=[]; play(sent,me); conn.send({type:'move',path:sent}); }
+  } else if(path.length<2) {
+    path=moves.some(m=>m.path[0]===i)?[i]:[];
+  }
+  render();
+}
+const status=t=>$('status').textContent=t;
+
+function wire(c){
+  conn=c;
+  c.on('open',()=>{
+    clearTimeout(retry); if(!isHost) joined=c.peer;
+    $('lobby').hidden=$('share').hidden=true;
+    $('board').hidden=$('actions').hidden=false;
+    if(isHost){ c.send({type:'state',S}); render(); }
+  });
+  c.on('data',d=>{
+    if(d.type==='state'&&!isHost){ S=d.S; path=[]; }
+    if(d.type==='move') play(d.path,other(me));
+    if(d.type==='resign') S.over=NAME[me]+' wins';
+    if(d.type==='again'&&isHost&&S.over){ S=newState(); c.send({type:'state',S}); }
+    render();
+  });
+  c.on('close',()=>{
+    if(conn!==c) return;
+    path=[]; render();
+    status(isHost?'Your friend disconnected. Waiting for them to come back…':'Connection lost. Reconnecting…');
+    if(!isHost) setTimeout(rejoin,2000);
+    if(isHost) $('share').hidden=false;
+  });
+}
+function rejoin(){
+  if(!joined||!peer||peer.destroyed||document.hidden||(conn&&conn.open)) return;
+  if(peer.disconnected) peer.reconnect(); else wire(peer.connect(joined,{reliable:true}));
+  clearTimeout(retry); retry=setTimeout(rejoin,5000);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!peer||peer.destroyed) return;
+  if(peer.disconnected) peer.reconnect();
+  rejoin();
+});
+function fail(e){
+  if(joined){ status('Reconnecting…'); clearTimeout(retry); retry=setTimeout(rejoin,3000); return; }
+  const msg={'peer-unavailable':'No game found with that code. Check it and try again.','unavailable-id':'That code is taken. Create a game again.'};
+  status(msg[e.type]||'Connection problem ('+e.type+'). Check your internet and try again.');
+  if(!conn||!conn.open){ clearTimeout(retry); peer.destroy(); $('lobby').hidden=false; $('share').hidden=true; }
+}
+function start(host,code){
+  if(typeof Peer==='undefined') return status('The connection library did not load. Check your internet and reload.');
+  isHost=host; me=host?'o':'b'; S=newState(); conn=null;
+  $('lobby').hidden=true; status('Connecting…');
+  peer=host?new Peer(PREFIX+code):new Peer();
+  peer.on('error',fail);
+  peer.on('disconnected',()=>{ if(!peer.destroyed) setTimeout(()=>!peer.destroyed&&peer.reconnect(),2000); });
+  peer.on('open',()=>{
+    if(host){ $('code').textContent=code; $('share').hidden=false; if(!conn) status('Waiting for your friend to join…'); }
+    else { wire(peer.connect(PREFIX+code,{reliable:true})); retry=setTimeout(()=>fail({type:'timeout'}),15000); }
+  });
+  if(host) peer.on('connection',c=>{
+    if(conn&&conn.open&&c.peer!==conn.peer) return c.on('open',()=>c.close()); // only two players
+    const old=conn; wire(c); if(old) old.close();
+  });
+}
+$('create').onclick=()=>{
+  const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  start(true,Array.from({length:6},()=>A[Math.random()*A.length|0]).join(''));
+};
+$('joinBtn').onclick=()=>{
+  const code=$('join').value.trim().toUpperCase();
+  code.length===6?start(false,code):status('Enter the 6-character code.');
+};
+$('copy').onclick=()=>{
+  const code=$('code').textContent;
+  const text=location.protocol.startsWith('http')?location.href.split('?')[0]+'?code='+code:code;
+  const copy=()=>navigator.clipboard.writeText(text).then(()=>status('Copied.')).catch(()=>status('Press and hold the code to copy it.'));
+  navigator.share?navigator.share({text}).catch(e=>{if(e.name!=='AbortError')copy()}):copy();
+};
+$('join').value=new URLSearchParams(location.search).get('code')||'';
+$('resign').onclick=()=>{
+  if(!conn.open) return;
+  const b=$('resign');
+  if(b.textContent==='Resign'){ b.textContent='Tap again to resign'; setTimeout(()=>b.textContent='Resign',3000); return; }
+  b.textContent='Resign'; S.over=NAME[other(me)]+' wins'; path=[]; conn.send({type:'resign'}); render();
+};
+$('again').onclick=()=>{
+  if(!conn.open) return;
+  if(isHost){ S=newState(); conn.send({type:'state',S}); render(); }
+  else conn.send({type:'again'});
+};
+</script>
+</body>
+</html>
