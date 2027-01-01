@@ -57,6 +57,23 @@ button.alt{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #8794a8}
 .sel{box-shadow:inset 0 0 0 4px #ffd166}
 .to::after{background:#1864ab;box-shadow:0 0 0 3px #fff}
 .last{box-shadow:inset 0 0 0 4px #4dabf7}
+#chat{width:min(96vw,600px);background:#273244;border-radius:14px;padding:8px}
+#log{height:120px;overflow-y:auto;overflow-wrap:anywhere;padding:4px}
+#log b{color:#4dabf7}#log .mine b{color:#ffd166}
+#send{display:flex;gap:8px}
+#msg{flex:1;min-width:0;text-transform:none;letter-spacing:0;text-align:left;background:#fff;color:#18202b}
+@media (orientation:portrait){#board{width:min(96vw,600px,64dvh)}}
+#status{width:min(96vw,600px);padding:10px;border-radius:12px;font-size:18px;font-weight:700}
+#status.mine{background:#ffd166;color:#18202b}
+#status.theirs{background:#273244;border:2px dashed #8794a8}
+#lastline{font-size:14px;text-align:center}
+#board.mine{border-color:#ffd166}
+.from{box-shadow:inset 0 0 0 4px #4dabf7;background-image:linear-gradient(#4dabf755,#4dabf755)}
+.x{position:absolute;inset:0;display:grid;place-items:center;font-size:24px;color:#c92a2a;pointer-events:none}
+.co{position:absolute;font-size:10px;font-weight:700;color:#18202b;pointer-events:none}
+.co.r{top:1px;left:2px}.co.f{bottom:1px;right:3px}
+h1{font-size:24px}
+@media (orientation:portrait){#board{width:min(96vw,600px,58dvh)}}
 </style>
 </head>
 <body>
@@ -69,13 +86,18 @@ button.alt{background:transparent;color:#fff;box-shadow:inset 0 0 0 2px #8794a8}
 </div>
 <div id="share" class="row" hidden>Send this code to your friend: <span id="code"></span><button id="copy">Share code</button></div>
 <div id="status" aria-live="polite">Create a game, or enter your friend’s code.</div>
-<div id="bar" class="row" hidden><span id="tago" class="tag"><i class="o"></i>Orange <b id="no"></b></span><span id="tagb" class="tag"><i class="b"></i>Black <b id="nb"></b></span></div>
+<div id="bar" class="row" hidden><span id="tago" class="tag"><i class="o"></i><span id="wo"></span> Orange <b id="no"></b></span><span id="tagb" class="tag"><i class="b"></i><span id="wb"></span> Black <b id="nb"></b></span></div>
+<div id="lastline" hidden></div>
 <div id="board" hidden></div>
 <div id="actions" class="row" hidden>
   <button id="end" hidden>End turn</button>
   <button id="undo" class="alt" hidden>Undo</button>
   <button id="resign" class="alt">Resign</button>
   <button id="again" hidden>Play again</button>
+</div>
+<div id="chat" hidden>
+  <div id="log" role="log" aria-label="Chat messages"></div>
+  <div id="send"><input id="msg" maxlength="200" placeholder="Message your friend" aria-label="Message" autocomplete="off" enterkeyhint="send"><button id="sendBtn">Send</button></div>
 </div>
 <script>
 const $=id=>document.getElementById(id), PREFIX='tr-dama-v1-';
@@ -132,7 +154,7 @@ function apply(m){
   const b=S.b, from=m.path[0], to=m.path[m.path.length-1], p={...b[from]};
   b[from]=null; m.taken.forEach(i=>b[i]=null); b[to]=p;
   if((p.c==='o'&&to>=56)||(p.c==='b'&&to<8)) p.k=true;
-  S.last=[from,to]; S.turn=other(S.turn);
+  S.last=[from,to]; S.info={c:S.turn,from,to,taken:m.taken}; S.no=(S.no||0)+1; S.turn=other(S.turn);
   const left=b.filter(Boolean);
   if(!legal(b,S.turn).length) S.over=NAME[other(S.turn)]+' wins';
   else if(left.length===2&&left[0].c!==left[1].c&&left[0].k===left[1].k) S.over='Draw';
@@ -160,12 +182,16 @@ function render(){
   for(let v=0;v<64;v++){
     const i=me==='o'?63-v:v, p=b[i], el=document.createElement('button');
     el.className='sq'+(((i>>3)+i%8)%2?'':' d');
-    if(S.last.includes(i)) el.classList.add('last');
+    if(S.last[0]===i) el.classList.add('from');
+    if(S.last[1]===i) el.classList.add('last');
     if(!path.length&&moves.some(m=>m.path[0]===i)) el.classList.add('can');
     if(path[path.length-1]===i) el.classList.add('sel');
     if(targets.includes(i)) el.classList.add('to');
     el.setAttribute('aria-label','abcdefgh'[i%8]+(8-(i>>3))+(p?' '+NAME[p.c]+(p.k?' king':''):''));
     if(p) el.innerHTML=`<span class="p ${p.c}">${p.k?'♛':''}</span>`;
+    if(!p&&S.info&&S.info.taken.includes(i)) el.insertAdjacentHTML('beforeend','<span class="x">✕</span>');
+    if(v%8===0) el.insertAdjacentHTML('beforeend',`<span class="co r">${8-(i>>3)}</span>`);
+    if(v>=56) el.insertAdjacentHTML('beforeend',`<span class="co f">${'abcdefgh'[i%8]}</span>`);
     el.onclick=()=>click(i,moves,targets);
     $('board').appendChild(el);
   }
@@ -176,9 +202,18 @@ function render(){
     $('n'+c).textContent=S.b.filter(p=>p&&p.c===c).length;
     $('tag'+c).classList.toggle('on',!S.over&&S.turn===c);
   }
-  $('bar').hidden=false;
-  status(S.over?S.over+(S.over==='Draw'?'':'!'):
-    `You are ${NAME[me]}. `+(path.length>1?'Keep jumping or end your turn.':S.turn===me?'Your turn.':'Waiting for your friend…'));
+  $('bar').hidden=$('lastline').hidden=false;
+  const mine=!S.over&&S.turn===me, won=S.over.startsWith(NAME[me]);
+  $('board').classList.toggle('mine',mine);
+  for(const c of ['o','b']) $('w'+c).textContent=who(c)+':';
+  const m=S.info;
+  $('lastline').textContent=!m?`No moves yet. ${NAME[S.turn]} starts.`:
+    `Move ${S.no}: ${who(m.c)} (${NAME[m.c]}) played ${sq(m.from)} → ${sq(m.to)}`+(m.taken.length?`, captured ${m.taken.length}`:'');
+  if(S.over){
+    const why=S.resigned?(S.resigned===me?' You resigned.':' Your friend resigned.'):'';
+    status((S.over==='Draw'?'Game over: draw.':won?'Game over: you won!':'Game over: you lost.')+why,'mine');
+  } else if(mine) status(path.length>1?'Your turn: keep jumping or tap End turn':`YOUR TURN (${NAME[me]})`,'mine');
+  else status(`Friend’s turn (${NAME[S.turn]}). Please wait…`,'theirs');
 }
 function click(i,moves,targets){
   if(targets.includes(i)){
@@ -194,19 +229,23 @@ function commit(){
   const sent=path; path=[];
   if(conn&&conn.open&&play(sent,me)) conn.send({type:'move',path:sent});
 }
-const status=t=>$('status').textContent=t;
+const status=(t,cls='')=>{ $('status').textContent=t; $('status').className=cls; };
+const sq=i=>'abcdefgh'[i%8]+(8-(i>>3));
+const who=c=>c===me?'You':'Friend';
 
 function wire(c){
   conn=c;
   c.on('open',()=>{
     clearTimeout(retry); if(!isHost) joined=c.peer;
     $('lobby').hidden=$('share').hidden=true;
-    $('board').hidden=$('actions').hidden=false;
+    $('board').hidden=$('actions').hidden=$('chat').hidden=false;
     if(isHost){ c.send({type:'state',S}); render(); }
   });
   c.on('data',d=>{
+    if(d.type==='chat') return addChat('Friend',String(d.text).slice(0,200));
     if(d.type==='state'&&!isHost){ S=d.S; me=other(S.host); path=[]; }
     if(d.type==='move') play(d.path,other(me));
+    if(d.type==='resign') S.resigned=other(me);
     if(d.type==='resign') S.over=NAME[me]+' wins';
     if(d.type==='again'&&isHost&&S.over){ S=newState(); me=S.host; c.send({type:'state',S}); }
     render();
@@ -270,8 +309,22 @@ $('resign').onclick=()=>{
   if(!conn.open) return;
   const b=$('resign');
   if(b.textContent==='Resign'){ b.textContent='Tap again to resign'; setTimeout(()=>b.textContent='Resign',3000); return; }
-  b.textContent='Resign'; S.over=NAME[other(me)]+' wins'; path=[]; conn.send({type:'resign'}); render();
+  b.textContent='Resign'; S.resigned=me; S.over=NAME[other(me)]+' wins'; path=[]; conn.send({type:'resign'}); render();
 };
+function addChat(who,text){
+  const line=document.createElement('div'), name=document.createElement('b');
+  name.textContent=who+': '; line.append(name,text); // plain text only
+  line.className=who==='You'?'mine':'';
+  $('log').appendChild(line); $('log').scrollTop=$('log').scrollHeight;
+}
+function sendChat(){
+  const text=$('msg').value.trim();
+  if(!text) return;
+  if(!conn||!conn.open) return status('Not connected. Your message is still in the box.');
+  conn.send({type:'chat',text}); addChat('You',text); $('msg').value='';
+}
+$('sendBtn').onclick=sendChat;
+$('msg').onkeydown=e=>{ if(e.key==='Enter'&&!e.isComposing) sendChat(); };
 $('end').onclick=()=>{ if(path.length>1) commit(); render(); };
 $('undo').onclick=()=>{ path=[]; render(); };
 $('again').onclick=()=>{
